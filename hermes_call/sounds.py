@@ -1,5 +1,6 @@
 """Local, quiet status earcons; never synthesize or send private text to a provider."""
 
+import audioop
 import math
 import struct
 from collections import Counter
@@ -49,19 +50,22 @@ def earcon(stage: Stage, volume: float) -> bytes:
     return bytes(samples)
 
 
-@lru_cache(maxsize=32)
-def hold_music(volume: float) -> bytes:
-    """Scale the bundled piano excerpt for telephone playback."""
+@lru_cache(maxsize=1)
+def hold_recording() -> tuple[bytes, int, int]:
     pcm = files("hermes_call").joinpath("hold-bach.pcm").read_bytes()
     if not RATE * 2 <= len(pcm) <= RATE * 2 * 24 or len(pcm) % 2:
         raise ValueError("invalid bundled hold music")
-    scaled = bytearray(len(pcm))
-    # Music needs more gain than the short status tones to be audible on a call.
-    gain = volume * 5
-    for index, (sample,) in enumerate(struct.iter_unpack("<h", pcm)):
-        value = max(-32768, min(32767, round(sample * gain)))
-        struct.pack_into("<h", scaled, index * 2, value)
-    return bytes(scaled)
+    rms = audioop.rms(pcm, 2)
+    if not rms:
+        raise ValueError("bundled hold music is silent")
+    return pcm, rms, audioop.max(pcm, 2)
+
+
+def hold_music(volume: float, speech_rms: float | None = None) -> bytes:
+    """Match speech RMS at default volume, with headroom for piano transients."""
+    pcm, music_rms, peak = hold_recording()
+    gain = volume * 5 if speech_rms is None else speech_rms / music_rms * (volume / 0.10)
+    return audioop.mul(pcm, 2, min(gain, 30000 / peak))
 
 
 class StatusSounds:

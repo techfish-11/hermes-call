@@ -267,6 +267,21 @@ class LiveBridge:
         self.cancelled: set[str] = set()
         self.active_request: str | None = None
         self.spoke_this_turn = False
+        self.speech_power: float | None = None
+
+    def measure_speech(self, pcm: bytes) -> None:
+        # Track active speech with a roughly two-second exponential average.
+        for start in range(0, len(pcm), 640):
+            frame = pcm[start : start + 640]
+            rms = audioop.rms(frame, 2)
+            if rms < 200:
+                continue
+            power = rms**2
+            if self.speech_power is None:
+                self.speech_power = power
+            else:
+                weight = len(frame) / 64000
+                self.speech_power += weight * (power - self.speech_power)
 
     async def send_audio(self) -> None:
         while True:
@@ -318,6 +333,7 @@ class LiveBridge:
             else:
                 pcm = self.decoder.decode(content)
                 if pcm:
+                    self.measure_speech(pcm)
                     self.spoke_this_turn = True
                     self.audio.set_effect(b"")
                     self.audio.enqueue_stream(pcm)
@@ -347,7 +363,8 @@ class LiveBridge:
                     and config.sound_volume > 0
                 ):
                     # The media buffer plays any queued Live speech before the music.
-                    self.audio.set_effect(b"", hold_music(config.sound_volume))
+                    speech_rms = None if self.speech_power is None else self.speech_power**0.5
+                    self.audio.set_effect(b"", hold_music(config.sound_volume, speech_rms))
                 self.spoke_this_turn = False
 
     async def accept_tool(self, call: dict) -> None:

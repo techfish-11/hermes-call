@@ -55,7 +55,7 @@ Live では `stt_api_key` は削除または空欄にできます。既存の `s
 
 Live が「確認します」と案内した後、Hermes の処理中はバッハの前奏曲 BWV 846（ピアノ演奏 Kimiko Ishizaka）を保留音として流します。CC0 の録音の冒頭24秒をモノラル16kHzに変換し、フェードを付けて同梱しています。[録音とライセンス](https://commons.wikimedia.org/wiki/File:Kimiko_Ishizaka_-_Bach_-_Well-Tempered_Clavier,_Book_1_-_01_Prelude_No._1_in_C_major,_BWV_846.ogg)
 
-受付通知と定期進捗は音声を生成しない設定で Live に返します。発話を検知したときや結果が届いたときは保留音を止めます。音量は `sound_volume` で変更でき、`sound_effects: false` で無効になります。
+受付通知と定期進捗は音声を生成しない設定で Live に返します。発話を検知したときや結果が届いたときは保留音を止めます。保留音は直前までの Live の発話音量に自動で合わせます。`sound_volume: 0.10` が基準で、値を変えると保留音の相対音量を調整できます。大きなピークには上限があり、`sound_effects: false` で保留音を無効にできます。
 
 ### 無料枠と接続制限
 

@@ -1,11 +1,21 @@
 import asyncio
+import math
 import struct
 from unittest.mock import AsyncMock
 
 import pytest
 
 from hermes_call.audio import AudioBuffer
-from hermes_call.sounds import Stage, StatusSounds, earcon
+from hermes_call.sounds import Stage, StatusSounds, earcon, hold_music
+
+
+def test_hold_music_matches_speech_and_limits_peaks():
+    samples = [value for (value,) in struct.iter_unpack("<h", hold_music(0.1, 2000))]
+    assert math.sqrt(sum(value**2 for value in samples) / len(samples)) == pytest.approx(
+        2000, abs=2
+    )
+    loud = hold_music(0.3, 30000)
+    assert 29990 <= max(abs(value) for (value,) in struct.iter_unpack("<h", loud)) <= 30000
 
 
 def test_all_status_patterns_are_distinct_quiet_pcm16():
