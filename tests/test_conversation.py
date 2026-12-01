@@ -10,6 +10,35 @@ from hermes_call.sip import CallSession
 from hermes_call.store import Store
 
 
+def test_relay_submits_after_native_disconnect_and_release(config, tmp_path):
+    async def scenario():
+        calls = Conversations(config, Store(tmp_path / "calls.sqlite"), AsyncMock())
+        session = CallSession("b" * 32, "100", "", False)
+        session.confirmed = session.media_connected = True
+        session.deferred_message = ("101", "こちらへ来てください。")
+        calls.talk = AsyncMock()
+        hangup_requested = asyncio.Event()
+        release = Mock()
+        calls.sip = SimpleNamespace(hangup=lambda _: hangup_requested.set(), release=release)
+
+        async def dial(data):
+            release.assert_called_once_with(session)
+            assert session.native_disconnected
+            assert data["extension"] == "101"
+            assert data["message"] == "内線100番の代理でお伝えします。こちらへ来てください。"
+
+        calls.dial_relay = AsyncMock(side_effect=dial)
+        task = asyncio.create_task(calls.run(session))
+        await asyncio.wait_for(hangup_requested.wait(), 1)
+        calls.dial_relay.assert_not_called()
+        session.native_disconnected = True
+        session.disconnected.set()
+        await asyncio.wait_for(task, 1)
+        calls.dial_relay.assert_awaited_once()
+
+    asyncio.run(scenario())
+
+
 def test_remote_hangup_cancels_agent_and_releases_resources(config, tmp_path):
     async def scenario():
         store = Store(tmp_path / "calls.sqlite")

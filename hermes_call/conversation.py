@@ -5,6 +5,7 @@ import logging
 import shutil
 import sqlite3
 import wave
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from .audio import BYTES_PER_SECOND, RATE
@@ -12,7 +13,7 @@ from .config import Config
 from .live import GoogleLive
 from .sip import CallSession, SipClient
 from .sounds import Stage, StatusSounds
-from .store import Store
+from .store import Store, new_id
 from .voice import Voice, split_text
 
 log = logging.getLogger(__name__)
@@ -23,6 +24,7 @@ class Conversations:
         self.config, self.store, self.voice = config, store, voice
         self.tasks: set[asyncio.Task] = set()
         self.sip: SipClient | None = None
+        self.dial_relay: Callable[[dict], Awaitable[dict]] | None = None
         self.live = (
             GoogleLive(config, voice.http, voice) if config.voice_backend == "google_live" else None
         )
@@ -43,6 +45,7 @@ class Conversations:
         assert self.sip is not None
         directory = self.config.data_dir / "media" / session.id
         outcome = "completed"
+        relay_ready = False
         body = asyncio.create_task(self.talk(session, directory))
         disconnected = asyncio.create_task(session.disconnected.wait())
         try:
@@ -57,6 +60,7 @@ class Conversations:
                 outcome = "unanswered" if session.status in (408, 480, 486, 487, 603) else "failed"
             if session.failure_reason:
                 outcome = "failed"
+            relay_ready = session.deferred_message is not None and outcome == "completed"
         except asyncio.CancelledError:
             outcome = "interrupted"
             raise
@@ -99,7 +103,12 @@ class Conversations:
                     log.error("call %s journal unavailable; continue hangup", session.id)
             try:
                 self.sip.hangup(session)
+                if relay_ready and not session.native_disconnected:
+                    async with asyncio.timeout(5):
+                        await session.disconnected.wait()
+                    relay_ready = session.native_disconnected
             except Exception as exc:
+                relay_ready = False
                 log.warning("call %s hangup failed (%s)", session.id, type(exc).__name__)
             finally:
                 self.sip.release(session)
@@ -108,6 +117,19 @@ class Conversations:
                         shutil.rmtree(directory)
                     except OSError:
                         log.error("call %s media cleanup failed; retry on startup", session.id)
+
+        if relay_ready and session.deferred_message and self.dial_relay:
+            extension, message = session.deferred_message
+            try:
+                await self.dial_relay(
+                    {
+                        "extension": extension,
+                        "message": f"内線{session.extension}番の代理でお伝えします。{message}",
+                        "request_id": new_id(),
+                    }
+                )
+            except Exception as exc:
+                log.warning("relay submission failed (%s)", type(exc).__name__)
 
     async def talk(self, session: CallSession, directory: Path) -> None:
         sounds = self.sounds(session)

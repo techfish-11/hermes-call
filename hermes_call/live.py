@@ -154,6 +154,20 @@ class GoogleLive:
                     ]
                 }
             ]
+            setup["tools"][0]["functionDeclarations"].append(
+                {
+                    "name": "relay_message",
+                    "description": "現在の通話を終了してから、別の内線へ伝言を届ける。",
+                    "parameters": {
+                        "type": "OBJECT",
+                        "properties": {
+                            "extension": {"type": "STRING"},
+                            "message": {"type": "STRING"},
+                        },
+                        "required": ["extension", "message"],
+                    },
+                }
+            )
         return {"setup": setup}
 
     @contextlib.asynccontextmanager
@@ -208,6 +222,10 @@ class GoogleLive:
             "音声提供元のクレジットは読み上げないでください。"
             f"電話相手の内線は{session.extension}です。"
             "作業やツール実行、過去のHermesの会話が必要ならask_hermesへ依頼してください。"
+            "別の内線への今すぐの伝言はrelay_messageだけを使い、ask_hermesには依頼しないでください。"
+            "この通話が終了することを事前に伝え、相手の同意を得てからrelay_messageを呼んでください。"
+            "受付結果が返ったら、この通話を終了してから伝言先に電話する旨を一言で案内してください。"
+            "伝言を届けたとは言わないでください。"
             "実行中も相手の話を聞き、会話を続けてください。"
             "ツールのwillContinue=trueは途中通知です。最終結果ではありません。"
             "ツールを呼ぶ前の案内は一度だけにし、受付通知を受けても繰り返さないでください。"
@@ -240,15 +258,18 @@ class GoogleLive:
             session.audio.start_stream()
             try:
                 async with asyncio.TaskGroup() as group:
-                    group.create_task(bridge.send_audio())
-                    group.create_task(bridge.receive_events())
-                    group.create_task(bridge.run_tools())
+                    sender = group.create_task(bridge.send_audio())
+                    receiver = group.create_task(bridge.receive_events())
+                    worker = group.create_task(bridge.run_tools())
                     # Start the first model turn on the conversation connection. Audio
                     # is played as it arrives; no separate TTS session or WAV is needed.
                     await self.send(
                         ws,
                         {"clientContent": {"turns": [first_turn], "turnComplete": True}},
                     )
+                    await receiver
+                    sender.cancel()
+                    worker.cancel()
             finally:
                 session.audio.end_stream()
 
@@ -268,6 +289,7 @@ class LiveBridge:
         self.active_request: str | None = None
         self.spoke_this_turn = False
         self.speech_power: float | None = None
+        self.relay_deadline: float | None = None
 
     def measure_speech(self, pcm: bytes) -> None:
         # Track active speech with a roughly two-second exponential average.
@@ -303,7 +325,9 @@ class LiveBridge:
                 )
             await asyncio.sleep(0.02)
 
-    async def respond(self, call_id: str, result: dict, *, ongoing: bool = False) -> None:
+    async def respond(
+        self, call_id: str, result: dict, *, ongoing: bool = False, name: str = "ask_hermes"
+    ) -> None:
         await self.provider.send(
             self.ws,
             {
@@ -311,10 +335,16 @@ class LiveBridge:
                     "functionResponses": [
                         {
                             "id": call_id,
-                            "name": "ask_hermes",
+                            "name": name,
                             "response": result,
-                            "scheduling": ("SILENT" if ongoing else "WHEN_IDLE"),
-                            "willContinue": ongoing,
+                            **(
+                                {
+                                    "scheduling": "SILENT" if ongoing else "WHEN_IDLE",
+                                    "willContinue": ongoing,
+                                }
+                                if name == "ask_hermes"
+                                else {}
+                            ),
                         }
                     ]
                 }
@@ -323,7 +353,13 @@ class LiveBridge:
 
     async def receive_events(self) -> None:
         while True:
-            message = await self.provider.receive(self.ws)
+            try:
+                async with asyncio.timeout_at(self.relay_deadline):
+                    message = await self.provider.receive(self.ws)
+            except TimeoutError:
+                if self.relay_deadline is None:
+                    raise
+                return
             content = object_field(message, "serverContent")
             if content.get("interrupted") is True:
                 self.spoke_this_turn = False
@@ -353,6 +389,9 @@ class LiveBridge:
             for call in calls:
                 await self.accept_tool(call)
             if content.get("turnComplete") is True:
+                if self.call.deferred_message is not None and self.spoke_this_turn:
+                    await self.audio.drain_stream()
+                    return
                 self.decoder = PCMDecoder()
                 config = self.provider.config
                 if (
@@ -379,6 +418,12 @@ class LiveBridge:
             raise LiveError("Live tool call limit reached")
         self.seen.add(call_id)
         args = call.get("args")
+        if call.get("name") == "relay_message":
+            await self.accept_relay(call_id, args)
+            return
+        if self.call.deferred_message is not None:
+            await self.respond(call_id, {"error": "伝言のため通話を終了します。"})
+            return
         if (
             call.get("name") != "ask_hermes"
             or not isinstance(args, dict)
@@ -396,6 +441,38 @@ class LiveBridge:
         # the opening response. Only this receive task produces queue entries.
         await self.respond(call_id, {"status": "accepted", "stage": "queued"}, ongoing=True)
         self.queue.put_nowait((call_id, args["request"]))
+
+    async def accept_relay(self, call_id: str, args: object) -> None:
+        error = "伝言先または内容を確認してください。"
+        if isinstance(args, dict) and set(args) == {"extension", "message"}:
+            extension, message = args["extension"], args["message"]
+            if (
+                isinstance(extension, str)
+                and extension in self.provider.config.allowed_extensions
+                and extension != self.call.extension
+                and isinstance(message, str)
+                and len(message) <= 1900
+                and message.strip()
+                and all(ord(char) >= 32 or char in "\n\t" for char in message)
+            ):
+                if self.active_request is not None or not self.queue.empty():
+                    error = "別の作業の完了後に伝言を依頼してください。"
+                elif self.call.deferred_message is None:
+                    self.spoke_this_turn = False
+                    self.call.deferred_message = (extension, message.strip())
+                    self.relay_deadline = asyncio.get_running_loop().time() + 10
+                    await self.respond(
+                        call_id,
+                        {
+                            "status": "accepted",
+                            "output": "この通話を終了してから伝言先に電話します。",
+                        },
+                        name="relay_message",
+                    )
+                    return
+                else:
+                    error = "この通話ではすでに伝言を受け付けています。"
+        await self.respond(call_id, {"error": error}, name="relay_message")
 
     async def report_progress(self, call_id: str, progress: HermesProgress) -> None:
         loop = asyncio.get_running_loop()

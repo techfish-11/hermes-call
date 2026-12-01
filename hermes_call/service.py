@@ -172,6 +172,7 @@ async def serve(config: Config) -> None:
             sip = SipClient(config, conversations.accept)
             conversations.sip = sip
             dialer = Dialer(config, store, sip, conversations)
+            conversations.dial_relay = dialer.dial
             runner = web.AppRunner(
                 application(config, store, dialer),
                 access_log=None,

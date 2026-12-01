@@ -116,6 +116,16 @@ class AudioBuffer:
         with self.lock:
             self.outgoing, self.position = b"", 0
 
+    async def drain_stream(self) -> None:
+        async with asyncio.timeout(10):
+            pending = True
+            while pending:
+                with self.lock:
+                    pending = self.position < len(self.outgoing)
+                if pending:
+                    await asyncio.sleep(0.02)
+            await asyncio.sleep(0.06)
+
     def end_stream(self) -> None:
         with self.lock:
             self.capture = False

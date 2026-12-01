@@ -192,6 +192,7 @@ class CallSession:
     failure_reason: str | None = None
     media_connected: bool = False
     release_on_disconnect: bool = False
+    deferred_message: tuple[str, str] | None = None
 
 
 def _abort_session(session: CallSession | None, reason: str) -> None:
