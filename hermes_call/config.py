@@ -58,9 +58,12 @@ class Config:
         if self.voice_backend not in ("hermes", "google_live"):
             raise ValueError("voice_backend must be hermes or google_live")
         if self.voice_backend == "google_live":
+            # Credentials are opaque. Validate safe HTTP-header bytes and size,
+            # rather than assuming a provider-specific prefix or alphabet.
             if (
                 not isinstance(self.google_api_key, str)
-                or not re.fullmatch(r"[A-Za-z0-9_-]{20,200}", self.google_api_key)
+                or not 1 <= len(self.google_api_key) <= 4096
+                or any(not 33 <= ord(char) <= 126 for char in self.google_api_key)
                 or self.google_api_key.startswith("REPLACE_")
             ):
                 raise ValueError("google_api_key must be configured for google_live")

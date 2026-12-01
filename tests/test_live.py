@@ -51,6 +51,22 @@ def test_live_config_needs_no_groq_and_hides_credentials(config):
             replace(cfg, **changes)
 
 
+@pytest.mark.parametrize("key", ["AQ." + "x" * 40, "opaque.key+/=", "x" * 4096])
+def test_live_accepts_opaque_header_safe_keys(config, key):
+    cfg = replace(config, voice_backend="google_live", google_api_key=key)
+    assert cfg.google_api_key == key
+    assert key not in repr(cfg)
+
+
+@pytest.mark.parametrize(
+    "key",
+    [None, "", " ", "key ", "key\n", "key\x00", "鍵", "x" * 4097, "REPLACE_WITH_GOOGLE_API_KEY"],
+)
+def test_live_rejects_unsafe_or_placeholder_keys(config, key):
+    with pytest.raises(ValueError, match="google_api_key"):
+        replace(config, voice_backend="google_live", google_api_key=key)
+
+
 def test_resampling_is_continuous_across_chunks_and_rejects_invalid_audio():
     pcm = struct.pack("<2400h", *range(2400))
     complete = PCMDecoder().decode(audio_content(pcm))
