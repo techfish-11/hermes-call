@@ -35,12 +35,12 @@ class Dialer:
             result, _ = self.store.add(call)
             return result
         call["chat_ref"] = self.store.binding(call["extension"]) or call["chat_ref"]
-        # Reserve the single line atomically before asynchronous TTS preparation.
+        # Reserve submission/preparation; active calls have independent media slots.
         if not self.sip.registered:
             raise web.HTTPServiceUnavailable(
                 text='{"error":"SIP account is not registered"}', content_type="application/json"
             )
-        if self.sip.busy:
+        if self.sip.busy or self.sip.reserved is not None:
             raise web.HTTPConflict(
                 text='{"error":"telephone is busy"}', content_type="application/json"
             )
@@ -60,8 +60,10 @@ class Dialer:
     async def prepare_and_dial(self, call: dict) -> None:
         submitted = False
         try:
-            async with asyncio.timeout(240):
-                audio = await self.conversations.prepare_initial(call["id"], call["message"])
+            audio = None
+            if self.config.voice_backend == "hermes":
+                async with asyncio.timeout(240):
+                    audio = await self.conversations.prepare_initial(call["id"], call["message"])
             if not self.sip.registered:
                 raise ConnectionError("registration lost during preparation")
             self.store.transition(call["id"], "preparing", "dialing")
@@ -179,9 +181,10 @@ async def serve(config: Config) -> None:
             loop = asyncio.get_running_loop()
             tasks = []
             try:
-                sip.inbound_audio = await conversations.prepare_initial(
-                    new_id(), config.incoming_message
-                )
+                if config.voice_backend == "hermes":
+                    sip.inbound_audio = await conversations.prepare_initial(
+                        new_id(), config.incoming_message
+                    )
                 sip.start()
                 await runner.setup()
                 await web.TCPSite(runner, "127.0.0.1", config.api_port).start()

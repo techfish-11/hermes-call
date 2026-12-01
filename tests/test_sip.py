@@ -189,6 +189,61 @@ def test_abort_session_stops_audio_and_wakes_waiters_safely():
     assert session.answered.is_set()
 
 
+def test_multiple_calls_have_independent_audio_and_respect_reserved_capacity(config):
+    from dataclasses import replace
+
+    sip = SipClient(replace(config, max_concurrent_calls=2), Mock())
+    sip.registered = True
+    sip.pj = SimpleNamespace(
+        PJSUA_INVALID_ID=-1,
+        CallOpParam=lambda init=False: SimpleNamespace(opt=SimpleNamespace()),
+    )
+    native_calls = [Mock(), Mock()]
+    for index, native in enumerate(native_calls):
+        native.getId.return_value = index
+    sip.call_class = Mock(side_effect=native_calls)
+    first = sip.dial("a" * 32, "1001", "first", b"\0\0")
+    assert not sip.busy
+    sip.reserved = "b" * 32
+    assert sip.busy
+    with pytest.raises(RuntimeError, match="busy"):
+        sip.dial("c" * 32, "1002", "third", b"\0\0")
+    second = sip.dial("b" * 32, "1002", "second", b"\0\0")
+    sip.reserved = None
+    assert sip.busy
+    assert first.audio is not second.audio
+    sip.release(second)
+    assert not sip.busy
+    assert not first.audio.ended.is_set()
+
+
+def test_live_accepts_and_dials_without_precomputed_audio(config):
+    from dataclasses import replace
+
+    cfg = replace(config, voice_backend="google_live", google_api_key="g" * 39)
+    decision = incoming_decision(
+        cfg,
+        "sip:1001@pbx.example.com",
+        "192.0.2.10:5060",
+        closing=False,
+        busy=False,
+        audio_ready=False,
+    )
+    assert decision.code == 200
+    sip = SipClient(cfg, Mock())
+    sip.registered = True
+    sip.pj = SimpleNamespace(
+        PJSUA_INVALID_ID=-1,
+        CallOpParam=lambda init=False: SimpleNamespace(opt=SimpleNamespace()),
+    )
+    native = Mock()
+    native.getId.return_value = 1
+    sip.call_class = Mock(return_value=native)
+    call = sip.dial("e" * 32, "1001", "伝言です。", None)
+    assert call.initial_audio is None
+    native.makeCall.assert_called_once()
+
+
 def test_dial_failure_with_invalid_native_id_releases_line_immediately(config):
     on_call = Mock()
     sip = SipClient(config, on_call)

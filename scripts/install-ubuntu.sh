@@ -101,9 +101,9 @@ EOF
 sudo install -m 644 "$unit_file" /etc/systemd/system/hermes-call.service
 sudo systemctl daemon-reload
 printf '\nInstalled. Next steps:\n'
-printf '  1. Edit %s/config.json (SIP account, trusted PBX IPs, Groq key).\n' "$config_dir"
+printf '  1. Edit %s/config.json (SIP, trusted PBX IPs, voice backend and API key).\n' "$config_dir"
 printf '  2. Allow SIP/RTP from your PBX in the firewall (see README).\n'
-printf '  3. VOICEVOX uses https://voicevox-api.swiftlybot.com/v1; no local engine needed.\n'
+printf '  3. Select hermes (Groq/VOICEVOX) or google_live (Google key; see README).\n'
 printf '  4. hermes plugins enable hermes-call\n'
 printf '  5. %s/venv/bin/hermes-call --check\n' "$install_dir"
 printf '  6. sudo systemctl enable --now hermes-call\n'

@@ -1,6 +1,6 @@
 name: hermes-call
 version: 0.4.0
-description: Direct SIP user agent with public VOICEVOX (scheduling via Hermes cron)
+description: SIP voice calls with Hermes/VOICEVOX or Gemini Live and asynchronous Hermes tools
 author: techfish-11
 python_runtime: external
 provides_tools:

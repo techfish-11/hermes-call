@@ -89,6 +89,24 @@ def test_preparation_failure_never_calls_and_releases_line(config, tmp_path):
     asyncio.run(scenario())
 
 
+def test_live_dials_without_preparing_greeting_audio(config, tmp_path):
+    from dataclasses import replace
+
+    async def scenario():
+        cfg = replace(config, voice_backend="google_live", google_api_key="g" * 39)
+        sip, conversations = FakeSIP(), AsyncMock()
+        conversations.prepare_initial.side_effect = AssertionError("Live must not pre-render audio")
+        dialer = Dialer(cfg, Store(tmp_path / "calls.sqlite"), sip, conversations)
+        data = {"extension": "1001", "message": "hello", "request_id": "9" * 32}
+        await dialer.dial(data)
+        await asyncio.gather(*list(dialer.tasks))
+        assert sip.requests == [("9" * 32, "1001", "hello", None, None)]
+        conversations.prepare_initial.assert_not_called()
+        assert sip.reserved is None
+
+    asyncio.run(scenario())
+
+
 def test_chat_binding_api_and_outbound_chat_selection(config, tmp_path):
     async def scenario():
         store = Store(tmp_path / "calls.sqlite")

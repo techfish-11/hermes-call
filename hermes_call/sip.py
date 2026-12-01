@@ -102,7 +102,7 @@ def incoming_decision(
         code, reason = 403, "extension_not_allowed"
     elif busy:
         code, reason = 486, "line_busy"
-    elif not audio_ready:
+    elif config.voice_backend == "hermes" and not audio_ready:
         code, reason = 503, "initial_audio_not_ready"
     else:
         code, reason = 200, "accepted"
@@ -222,7 +222,8 @@ class SipClient:
 
     @property
     def busy(self) -> bool:
-        return bool(self.sessions) or self.reserved is not None
+        occupied = len(self.sessions) + int(self.reserved is not None)
+        return occupied >= self.config.max_concurrent_calls
 
     def start(self) -> None:
         pj = self.pj = importlib.import_module("pjsua2")
@@ -385,7 +386,7 @@ class SipClient:
         cfg = pj.EpConfig()
         cfg.uaConfig.threadCnt = 0
         cfg.uaConfig.mainThreadOnly = True
-        cfg.uaConfig.maxCalls = 4  # Room to reject extra incoming dialogs cleanly.
+        cfg.uaConfig.maxCalls = self.config.max_concurrent_calls + 3
         cfg.uaConfig.userAgent = "HermesCall/0.2"
         for server in self.config.stun_servers:
             cfg.uaConfig.stunServer.append(server)
@@ -443,16 +444,21 @@ class SipClient:
         call_id: str,
         extension: str,
         message: str,
-        initial_audio: bytes,
+        initial_audio: bytes | None,
         chat_ref: str | None = None,
     ) -> CallSession:
         if not self.registered:
             raise ConnectionError("SIP account is not registered")
-        if self.sessions or (self.reserved is not None and self.reserved != call_id):
+        reserved_elsewhere = self.reserved is not None and self.reserved != call_id
+        if len(self.sessions) + int(reserved_elsewhere) >= self.config.max_concurrent_calls:
             raise RuntimeError("telephone is busy")
         if extension not in self.config.allowed_extensions:
             raise ValueError("extension is not allowed")
-        if not initial_audio or len(initial_audio) % 2:
+        if initial_audio is not None and (
+            not isinstance(initial_audio, bytes) or len(initial_audio) % 2
+        ):
+            raise ValueError("initial message audio must be PCM16")
+        if self.config.voice_backend == "hermes" and not initial_audio:
             raise ValueError("initial message audio is mandatory")
         session = CallSession(call_id, extension, message, True)
         session.initial_audio, session.chat_ref = initial_audio, chat_ref

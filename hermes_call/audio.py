@@ -71,6 +71,53 @@ class AudioBuffer:
             self.position = 0
             self.effect_intro = self.effect_loop = b""
 
+    def start_stream(self) -> None:
+        """Start full duplex capture; only the asyncio owner may enqueue playback."""
+        with self.lock:
+            if self.ended.is_set():
+                raise ConnectionError("call disconnected")
+            self.incoming.clear()
+            self.incoming_size = 0
+            self.overflow = False
+            self.capture = True
+            self.outgoing, self.position = b"", 0
+            self.effect_intro = self.effect_loop = b""
+
+    def read_stream(self) -> bytes:
+        with self.lock:
+            if self.ended.is_set():
+                raise ConnectionError("call disconnected")
+            if self.overflow:
+                raise RuntimeError("audio consumer fell behind")
+            pcm = b"".join(self.incoming)
+            self.incoming.clear()
+            self.incoming_size = 0
+        if len(pcm) % 2:
+            raise ValueError("expected PCM16 frames")
+        return pcm
+
+    def enqueue_stream(self, pcm: bytes) -> None:
+        if len(pcm) % 2:
+            raise ValueError("expected PCM16 playback")
+        with self.lock:
+            if self.ended.is_set():
+                raise ConnectionError("call disconnected")
+            remaining = self.outgoing[self.position :]
+            if len(remaining) + len(pcm) > BYTES_PER_SECOND * 180:
+                raise RuntimeError("Live playback exceeded 180 second queue limit")
+            self.outgoing, self.position = remaining + pcm, 0
+
+    def interrupt_stream(self) -> None:
+        with self.lock:
+            self.outgoing, self.position = b"", 0
+
+    def end_stream(self) -> None:
+        with self.lock:
+            self.capture = False
+            self.incoming.clear()
+            self.incoming_size = 0
+            self.outgoing, self.position = b"", 0
+
     async def play(self, pcm: bytes) -> None:
         if len(pcm) > BYTES_PER_SECOND * 180 or len(pcm) % 2:
             raise ValueError("playback must be bounded PCM16")

@@ -17,7 +17,6 @@ EXTENSION = re.compile(r"[0-9]{1,12}\Z")
 class Config:
     api_token: str = field(repr=False)
     sip_password: str = field(repr=False)
-    stt_api_key: str = field(repr=False)
     sip_server: str
     sip_domain: str
     sip_username: str
@@ -25,6 +24,7 @@ class Config:
     allowed_extensions: tuple[str, ...]
     allowed_callers: tuple[str, ...]
     hermes_command: tuple[str, ...]
+    stt_api_key: str = field(default="", repr=False)
     data_dir: Path = Path("/var/lib/hermes-call")
     api_port: int = 8765
     sip_port: int = 5060
@@ -47,8 +47,27 @@ class Config:
     allowed_caller_domains: tuple[str, ...] = ()
     sound_effects: bool = True
     sound_volume: float = 0.10
+    voice_backend: str = "hermes"
+    google_api_key: str = field(default="", repr=False)
+    google_live_model: str = "gemini-3.8-live"
+    google_live_voice: str = "Kore"
+    live_silence_ms: int = 400
+    max_concurrent_calls: int = 1
 
     def __post_init__(self) -> None:
+        if self.voice_backend not in ("hermes", "google_live"):
+            raise ValueError("voice_backend must be hermes or google_live")
+        if self.voice_backend == "google_live":
+            if (
+                not isinstance(self.google_api_key, str)
+                or not re.fullmatch(r"[A-Za-z0-9_-]{20,200}", self.google_api_key)
+                or self.google_api_key.startswith("REPLACE_")
+            ):
+                raise ValueError("google_api_key must be configured for google_live")
+        for name in ("google_live_model", "google_live_voice"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", value):
+                raise ValueError(f"invalid {name}")
         if type(self.sound_effects) is not bool:
             raise ValueError("sound_effects must be boolean")
         if (
@@ -63,7 +82,10 @@ class Config:
             or len(self.incoming_message) > 2000
         ):
             raise ValueError("incoming_message must contain 1..2000 characters")
-        for name in ("api_token", "sip_password", "stt_api_key"):
+        secrets = ("api_token", "sip_password")
+        if self.voice_backend == "hermes":
+            secrets += ("stt_api_key",)
+        for name in secrets:
             value = getattr(self, name)
             if not isinstance(value, str) or not value.strip() or value.startswith("REPLACE_"):
                 raise ValueError(f"{name} must be configured")
@@ -121,6 +143,8 @@ class Config:
             ("tts_max_text_chars", 50, 1000),
             ("max_call_seconds", 60, 7200),
             ("agent_timeout_seconds", 10, 300),
+            ("live_silence_ms", 100, 2000),
+            ("max_concurrent_calls", 1, 4),
         ):
             value = getattr(self, name)
             if type(value) is not int or not low <= value <= high:

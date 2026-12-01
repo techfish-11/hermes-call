@@ -8,6 +8,7 @@ import os
 import signal
 import sys
 import wave
+import weakref
 from array import array
 from collections.abc import Callable
 from pathlib import Path
@@ -180,6 +181,9 @@ class Voice:
         self.http = http
         self.tts_lock = asyncio.Lock()
         self.tts_next = 0.0
+        self.session_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = (
+            weakref.WeakValueDictionary()
+        )
 
     @contextlib.asynccontextmanager
     async def tts_request(self, endpoint: str, payload: dict):
@@ -284,12 +288,35 @@ class Voice:
         *,
         linked: bool = False,
         on_event: Callable[[dict], None] | None = None,
+        live: bool = False,
+    ) -> str:
+        # Calls bound to the same Hermes history must not race each other.
+        lock = self.session_locks.setdefault(session, asyncio.Lock())
+        async with lock:
+            return await self._reply(
+                session, caller, text, linked=linked, on_event=on_event, live=live
+            )
+
+    async def _reply(
+        self,
+        session: str,
+        caller: str,
+        text: str,
+        *,
+        linked: bool,
+        on_event: Callable[[dict], None] | None,
+        live: bool,
     ) -> str:
         c = self.config
         prompt = (
             "電話で会話しています。短い日本語の話し言葉で返答してください。"
-            "読み上げ音声は VOICEVOX:ずんだもん です。"
-            "Markdownは使わないでください。音声認識の誤りは確認してください。"
+            + (
+                "Gemini Liveからの作業依頼です。結果はGeminiが音声で伝えます。"
+                "利用可能なツールと権限の範囲で依頼を実行し、結果を返してください。"
+                if live
+                else "読み上げ音声は VOICEVOX:ずんだもん です。"
+            )
+            + "Markdownは使わないでください。音声認識の誤りは確認してください。"
             f"接続先内線は {caller} です。『後で電話して』はこの内線を使ってください。"
             "即時発信には hermes_call_dial を使ってください。日時指定の電話はHermes標準の"
             "cronツールで、この発信ツールを実行するタスクを登録してください。"

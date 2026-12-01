@@ -9,6 +9,7 @@ from pathlib import Path
 
 from .audio import BYTES_PER_SECOND, RATE
 from .config import Config
+from .live import GoogleLive
 from .sip import CallSession, SipClient
 from .sounds import Stage, StatusSounds
 from .store import Store
@@ -22,6 +23,9 @@ class Conversations:
         self.config, self.store, self.voice = config, store, voice
         self.tasks: set[asyncio.Task] = set()
         self.sip: SipClient | None = None
+        self.live = (
+            GoogleLive(config, voice.http, voice) if config.voice_backend == "google_live" else None
+        )
 
     def accept(self, session: CallSession) -> None:
         if not session.outbound:
@@ -69,9 +73,10 @@ class Conversations:
                         await asyncio.sleep(max(0, session.confirmed_at + 1.0 - loop.time()))
                         sounds = self.sounds(session)
                         await sounds.error()
-                        await self.speak(
-                            session, directory, "エラーが発生したため通話を終了します。"
-                        )
+                        if self.live is None:
+                            await self.speak(
+                                session, directory, "エラーが発生したため通話を終了します。"
+                            )
                 except Exception as notification_error:
                     log.warning("error notification failed (%s)", type(notification_error).__name__)
         finally:
@@ -112,17 +117,22 @@ class Conversations:
                 await session.ready.wait()
             if session.disconnected.is_set() or not session.confirmed:
                 return
-            if not session.initial_audio or session.confirmed_at is None:
+            if session.confirmed_at is None:
+                raise RuntimeError("call confirmation timestamp is missing")
+            if self.live is None and not session.initial_audio:
                 raise RuntimeError("initial message must be prepared before answering")
             if session.outbound:
                 self.store.transition(session.id, "dialing", "active")
-            directory.mkdir(mode=0o700, parents=True)
             # Start at the first media-ready opportunity at/after CONFIRMED + 1 second.
             loop = asyncio.get_running_loop()
             await asyncio.sleep(max(0, session.confirmed_at + 1.0 - loop.time()))
             if session.disconnected.is_set():
                 return
-            log.info("call %s initial message playback starting", session.id)
+            log.info("call %s voice conversation starting", session.id)
+            if self.live is not None:
+                await self.live.talk(session)
+                return
+            directory.mkdir(mode=0o700, parents=True)
             await session.audio.play(session.initial_audio)
             silent = 0
             first_turn = True
@@ -170,6 +180,8 @@ class Conversations:
         """Complete all TTS before INVITE/answer, so network latency cannot delay the greeting."""
         if not isinstance(text, str) or not text.strip():
             raise ValueError("initial message is mandatory")
+        if self.live is not None:
+            raise RuntimeError("Live generates its greeting within the conversation")
         directory = self.config.data_dir / "media" / call_id
         directory.mkdir(mode=0o700, parents=True)
         pcm = bytearray()
@@ -197,6 +209,8 @@ class Conversations:
             return wav.readframes(wav.getnframes())
 
     async def speak(self, session: CallSession, directory: Path, text: str) -> None:
+        if self.live is not None:
+            raise RuntimeError("Live speech must use the active conversation connection")
         sounds = self.sounds(session)
         for chunk in split_text(text, self.config.tts_max_text_chars):
             if session.disconnected.is_set():

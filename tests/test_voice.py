@@ -123,6 +123,33 @@ def test_linked_chat_resumes_original_history_without_overriding_frozen_tools(co
     assert "--toolsets" not in argv
 
 
+def test_live_delegation_serializes_shared_history_and_has_no_voicevox_credit(config, monkeypatch):
+    async def scenario():
+        entered, release = asyncio.Event(), asyncio.Event()
+        prompts = []
+
+        async def process(argv, *args, **kwargs):
+            prompts.append(argv[argv.index("--query") + 1])
+            entered.set()
+            await release.wait()
+            return "実行結果です。"
+
+        monkeypatch.setattr("hermes_call.voice.run_process", process)
+        voice = Voice(config, None)
+        first = asyncio.create_task(voice.reply("shared", "1001", "first", live=True))
+        await entered.wait()
+        second = asyncio.create_task(voice.reply("shared", "1002", "second", live=True))
+        await asyncio.sleep(0)
+        assert len(prompts) == 1
+        release.set()
+        await asyncio.gather(first, second)
+        assert len(prompts) == 2
+        assert all("VOICEVOX" not in prompt and "ずんだもん" not in prompt for prompt in prompts)
+        assert len(voice.session_locks) == 0
+
+    asyncio.run(scenario())
+
+
 def test_subprocess_errors_and_timeout():
     assert asyncio.run(run_process([sys.executable, "-c", "print('ok')"], 5)) == "ok"
     with pytest.raises(RuntimeError, match="exit 3"):

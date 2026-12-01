@@ -8,7 +8,7 @@ version = "0.4.0"
 description = "SIP telephone sidecar and native tools for Hermes Agent"
 requires-python = ">=3.11"
 license = {file = "LICENSE"}
-dependencies = ["aiohttp>=3.12.14,<4"]
+dependencies = ["aiohttp>=3.12.14,<4", "audioop-lts>=0.2.1,<1; python_version >= '3.13'"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8.4,<10", "ruff>=0.12,<1"]
