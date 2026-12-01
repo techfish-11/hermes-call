@@ -153,9 +153,18 @@ def test_audio_and_interruptions_continue_while_hermes_is_running(config, monkey
         started, finish, audio_sent, result_received = (asyncio.Event() for _ in range(4))
         captured = []
         playback_received = asyncio.Event()
+        hold_started = asyncio.Event()
         call = CallSession("b" * 32, "1001", "", False)
         call.chat_ref = "linked-chat"
         enqueue = call.audio.enqueue_stream
+        set_effect = call.audio.set_effect
+
+        def observe_effect(intro, loop=b""):
+            set_effect(intro, loop)
+            if loop:
+                hold_started.set()
+
+        call.audio.set_effect = observe_effect
 
         def observe_playback(pcm):
             enqueue(pcm)
@@ -212,7 +221,8 @@ def test_audio_and_interruptions_continue_while_hermes_is_running(config, monkey
                 # Receive path remains live before Hermes returns.
                 await asyncio.wait_for(playback_received.wait(), 2)
                 assert call.audio.provide(640) == b"\x05\x00" * 320
-                assert any(call.audio.provide(640))
+                await asyncio.wait_for(hold_started.wait(), 2)
+                assert any(call.audio.provide(BYTES_PER_SECOND))
                 assert not result_received.is_set()
                 finish.set()
                 await asyncio.wait_for(result_received.wait(), 2)
@@ -261,6 +271,7 @@ def test_periodic_progress_precedes_result_is_private_and_stops_on_completion(co
         bridge = LiveBridge(provider, ws, CallSession("f" * 32, "1001", "", False))
         await bridge.accept_tool(tool())
         assert sent[0]["response"]["status"] == "accepted"
+        assert sent[0]["scheduling"] == "SILENT"
         assert sent[0]["willContinue"] is True
         worker = asyncio.create_task(bridge.run_tools())
         try:

@@ -5,6 +5,7 @@ import struct
 from collections import Counter
 from enum import StrEnum
 from functools import lru_cache
+from importlib.resources import files
 
 from .audio import RATE, AudioBuffer
 
@@ -50,18 +51,14 @@ def earcon(stage: Stage, volume: float) -> bytes:
 
 @lru_cache(maxsize=32)
 def hold_music(volume: float) -> bytes:
-    """Locally render the opening phrase of Beethoven's Ode to Joy."""
-    samples = bytearray()
-    notes = (64, 64, 65, 67, 67, 65, 64, 62, 60, 60, 62, 64)
-    length = round(RATE * 0.32)
-    for note in notes:
-        frequency = 440 * 2 ** ((note - 69) / 12)
-        for index in range(length):
-            phase = math.tau * frequency * index / RATE
-            envelope = min(1, index / 160, (length - 1 - index) / 640)
-            tone = 0.78 * math.sin(phase) + 0.22 * math.sin(2 * phase)
-            samples.extend(struct.pack("<h", round(32767 * volume * 0.55 * envelope * tone)))
-    return bytes(samples)
+    """Scale the bundled piano excerpt for telephone playback."""
+    pcm = files("hermes_call").joinpath("hold-bach.pcm").read_bytes()
+    if not RATE * 2 <= len(pcm) <= RATE * 2 * 24 or len(pcm) % 2:
+        raise ValueError("invalid bundled hold music")
+    scaled = bytearray(len(pcm))
+    for index, (sample,) in enumerate(struct.iter_unpack("<h", pcm)):
+        struct.pack_into("<h", scaled, index * 2, round(sample * volume))
+    return bytes(scaled)
 
 
 class StatusSounds:

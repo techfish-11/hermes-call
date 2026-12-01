@@ -19,6 +19,9 @@ hermes-call = "hermes_call.service:main"
 [tool.setuptools.packages.find]
 include = ["hermes_call*"]
 
+[tool.setuptools.package-data]
+hermes_call = ["hold-bach.pcm"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 

@@ -55,7 +55,12 @@ class AudioBuffer:
             return chunk.ljust(size, b"\0")
 
     def set_effect(self, intro: bytes, loop: bytes = b"") -> None:
-        if any(len(value) % 2 or len(value) > BYTES_PER_SECOND * 4 for value in (intro, loop)):
+        if (
+            len(intro) % 2
+            or len(loop) % 2
+            or len(intro) > BYTES_PER_SECOND * 4
+            or len(loop) > BYTES_PER_SECOND * 24
+        ):
             raise ValueError("effects must be bounded PCM16")
         with self.lock:
             if self.ended.is_set():

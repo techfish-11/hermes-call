@@ -210,7 +210,7 @@ class GoogleLive:
             "作業やツール実行、過去のHermesの会話が必要ならask_hermesへ依頼してください。"
             "実行中も相手の話を聞き、会話を続けてください。"
             "ツールのwillContinue=trueは途中通知です。最終結果ではありません。"
-            "受付時は一度だけ『確認しますので、少々お待ちください』と案内してください。"
+            "ツールを呼ぶ前の案内は一度だけにし、受付通知を受けても繰り返さないでください。"
             "案内が終わるとシステムが保留音を流します。"
             "最終結果が届いたら『お待たせしました』と一言添えて結果を伝えてください。"
             "定期的な途中通知は、相手から状況を聞かれたときの参考にしてください。"
@@ -298,9 +298,7 @@ class LiveBridge:
                             "id": call_id,
                             "name": "ask_hermes",
                             "response": result,
-                            "scheduling": (
-                                "SILENT" if result.get("status") == "in_progress" else "WHEN_IDLE"
-                            ),
+                            "scheduling": ("SILENT" if ongoing else "WHEN_IDLE"),
                             "willContinue": ongoing,
                         }
                     ]
