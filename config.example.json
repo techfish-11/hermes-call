@@ -21,6 +21,7 @@
   "google_live_model": "gemini-3.8-live",
   "google_live_voice": "Kore",
   "live_silence_ms": 400,
+  "live_progress_interval_seconds": 8,
   "max_concurrent_calls": 1,
   "stt_api_key": "REPLACE_WITH_GROQ_API_KEY",
   "stt_url": "https://api.groq.com/openai/v1",

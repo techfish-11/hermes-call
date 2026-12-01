@@ -12,6 +12,7 @@ import contextlib
 import json
 import logging
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
 
 import aiohttp
 
@@ -31,6 +32,37 @@ TOOL_LIMIT = 128
 
 class LiveError(RuntimeError):
     """Provider diagnostic without credentials, audio, prompts or tool results."""
+
+
+@dataclass
+class HermesProgress:
+    """Lifecycle metadata only; never retain tool arguments, results or reasoning."""
+
+    stage: str = "awaiting_hermes"
+    tools_started: int = 0
+    tools_finished: int = 0
+    tools_failed: int = 0
+
+    def event(self, event: dict) -> None:
+        if event.get("type") == "tool_use":
+            self.tools_started += 1
+            self.stage = "tool_running"
+        elif event.get("type") == "tool_result":
+            self.tools_finished += 1
+            self.tools_failed += int(event.get("is_error") is True)
+            self.stage = (
+                "tool_running" if self.tools_started > self.tools_finished else "awaiting_result"
+            )
+
+    def snapshot(self, elapsed_seconds: int) -> dict:
+        return {
+            "status": "in_progress",
+            "stage": self.stage,
+            "elapsed_seconds": elapsed_seconds,
+            "tools_started": self.tools_started,
+            "tools_finished": self.tools_finished,
+            "tools_failed": self.tools_failed,
+        }
 
 
 def object_field(value: dict, name: str) -> dict:
@@ -169,11 +201,22 @@ class GoogleLive:
             "あなたはHermesの電話音声インターフェースです。自然で短い日本語で会話してください。"
             "コールセンターのオペレーターのように、落ち着いた声と丁寧な敬語で対応してください。"
             "まず要点を簡潔に伝え、必要なときだけ一つずつ確認してください。"
-            "長い前置き、過剰な相づち、繰り返しの謝罪や不要な待機案内は避けてください。"
+            "相手の発言の区切りでは、内容に沿った短い相づちや受け答えをしてください。"
+            "作業依頼には、何をするか短く伝えてからツールを呼んでください。"
+            "長い前置き、機械的な相づちの連発、繰り返しの謝罪は避けてください。"
             "音声提供元のクレジットは読み上げないでください。"
             f"電話相手の内線は{session.extension}です。"
             "作業やツール実行、過去のHermesの会話が必要ならask_hermesへ依頼してください。"
             "実行中も相手の話を聞き、会話を続けてください。"
+            "ツールのwillContinue=trueは途中通知です。最終結果ではありません。"
+            "受付通知には依頼内容に沿って短く受け答えしてください。"
+            "定期的な途中通知では、相手が待っているときに現在の状況を一言で伝えてください。"
+            "awaiting_hermesはHermesの応答待ち、tool_runningはツール実行中、"
+            "awaiting_resultはツールの終了通知後、Hermesの最終回答を待っている状態です。"
+            "状態が変わっていなければ、引き続き確認中だと正直に伝えてください。"
+            "進捗率、残り時間、作業内容を推測しないでください。"
+            "相手との会話中や別の回答中は進捗案内を後回しにし、"
+            "途中通知を理由に同じ作業を再実行しないでください。"
             "結果が返るまで成功や完了を断言しないでください。"
             "発信の受付、相手の応答、伝言の読み上げ、相手の了承は別の状態です。"
             "不明な内線や依頼内容は相手に確認し、部屋名などを推測しないでください。"
@@ -235,7 +278,7 @@ class LiveBridge:
                 )
             await asyncio.sleep(0.02)
 
-    async def respond(self, call_id: str, result: dict) -> None:
+    async def respond(self, call_id: str, result: dict, *, ongoing: bool = False) -> None:
         await self.provider.send(
             self.ws,
             {
@@ -246,6 +289,7 @@ class LiveBridge:
                             "name": "ask_hermes",
                             "response": result,
                             "scheduling": "WHEN_IDLE",
+                            "willContinue": ongoing,
                         }
                     ]
                 }
@@ -301,10 +345,51 @@ class LiveBridge:
         ):
             await self.respond(call_id, {"error": "Invalid ask_hermes request; no action executed"})
             return
-        try:
-            self.queue.put_nowait((call_id, args["request"]))
-        except asyncio.QueueFull:
+        if self.queue.full():
             await self.respond(call_id, {"error": "Hermes queue is full; no action executed"})
+            return
+        # Acknowledge before dispatch so even an immediate result cannot overtake
+        # the opening response. Only this receive task produces queue entries.
+        await self.respond(call_id, {"status": "accepted", "stage": "queued"}, ongoing=True)
+        self.queue.put_nowait((call_id, args["request"]))
+
+    async def report_progress(self, call_id: str, progress: HermesProgress) -> None:
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        while True:
+            await asyncio.sleep(self.provider.config.live_progress_interval_seconds)
+            if call_id in self.cancelled:
+                return
+            await self.respond(call_id, progress.snapshot(int(loop.time() - started)), ongoing=True)
+
+    async def execute_request(self, call_id: str, request: str) -> dict:
+        reference = self.call.chat_ref or f"hermes-phone-{self.call.extension}"
+        progress = HermesProgress()
+        async with asyncio.TaskGroup() as group:
+            reporter = group.create_task(self.report_progress(call_id, progress))
+            try:
+                result = await self.provider.voice.reply(
+                    reference,
+                    self.call.extension,
+                    request,
+                    linked=self.call.chat_ref is not None,
+                    live=True,
+                    on_event=progress.event,
+                )
+                response = {"output": result}
+            except Exception as exc:
+                log.warning("Live Hermes request failed (%s)", type(exc).__name__)
+                response = {
+                    "error": (
+                        "Hermes result unavailable. Actions may already have executed; "
+                        "do not automatically repeat this request."
+                    )
+                }
+            finally:
+                # Stop and join before sending the terminal response, so no stale
+                # progress can follow completion, failure or call cancellation.
+                reporter.cancel()
+        return response
 
     async def run_tools(self) -> None:
         while True:
@@ -312,24 +397,7 @@ class LiveBridge:
             try:
                 if call_id in self.cancelled:
                     continue
-                reference = self.call.chat_ref or f"hermes-phone-{self.call.extension}"
-                try:
-                    result = await self.provider.voice.reply(
-                        reference,
-                        self.call.extension,
-                        request,
-                        linked=self.call.chat_ref is not None,
-                        live=True,
-                    )
-                    response = {"output": result}
-                except Exception as exc:
-                    log.warning("Live Hermes request failed (%s)", type(exc).__name__)
-                    response = {
-                        "error": (
-                            "Hermes result unavailable. Actions may already have executed; "
-                            "do not automatically repeat this request."
-                        )
-                    }
+                response = await self.execute_request(call_id, request)
                 if call_id not in self.cancelled:
                     await self.respond(call_id, response)
             finally:

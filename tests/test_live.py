@@ -44,6 +44,9 @@ def test_live_config_needs_no_groq_and_hides_credentials(config):
         {"google_api_key": "key\r\nheader"},
         {"google_live_model": "models/bad"},
         {"live_silence_ms": True},
+        {"live_progress_interval_seconds": True},
+        {"live_progress_interval_seconds": 0},
+        {"live_progress_interval_seconds": 61},
         {"max_concurrent_calls": 5},
         {"voice_backend": "unknown"},
     ):
@@ -123,10 +126,13 @@ def test_tools_validate_deduplicate_bound_queue_and_cancel_before_execution(conf
             await bridge.accept_tool(tool(str(i)))
         assert bridge.queue.qsize() == 4
         responses = [item.args[0] for item in ws.send_json.call_args_list]
-        assert len(responses) == 2  # Invalid request and full queue.
-        assert all(
-            "error" in item["toolResponse"]["functionResponses"][0]["response"]
-            for item in responses
+        assert len(responses) == 6  # Four acknowledgements, invalid request and full queue.
+        assert (
+            sum(
+                "error" in item["toolResponse"]["functionResponses"][0]["response"]
+                for item in responses
+            )
+            == 2
         )
         bridge.cancelled.add("one")
         worker = asyncio.create_task(bridge.run_tools())
@@ -183,7 +189,8 @@ def test_audio_and_interruptions_continue_while_hermes_is_running(config, monkey
                     audio_sent.set()
                 if "toolResponse" in value:
                     captured.append(value)
-                    result_received.set()
+                    if value["toolResponse"]["functionResponses"][0]["willContinue"] is False:
+                        result_received.set()
             return ws
 
         app = web.Application()
@@ -218,9 +225,59 @@ def test_audio_and_interruptions_continue_while_hermes_is_running(config, monkey
             assert "コールセンター" in instruction
             assert "VOICEVOX" not in instruction
             assert "ずんだもん" not in instruction
-            response = captured[1]["toolResponse"]["functionResponses"][0]
+            response = captured[-1]["toolResponse"]["functionResponses"][0]
             assert response["scheduling"] == "WHEN_IDLE"
             assert response["id"] == "one"
+
+    asyncio.run(scenario())
+
+
+def test_periodic_progress_precedes_result_is_private_and_stops_on_completion(config):
+    async def scenario():
+        started, finish, notified = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        sent = []
+
+        async def reply(*args, on_event, **kwargs):
+            on_event({"type": "tool_use", "name": "private-tool", "args": "private-input"})
+            on_event({"type": "tool_result", "is_error": True, "result": "private-result"})
+            started.set()
+            await finish.wait()
+            return "結果です。"
+
+        async def send_json(message):
+            response = message["toolResponse"]["functionResponses"][0]
+            sent.append(response)
+            if response["response"].get("status") == "in_progress":
+                notified.set()
+
+        cfg = replace(config, live_progress_interval_seconds=2)
+        provider = GoogleLive(cfg, None, SimpleNamespace(reply=AsyncMock(side_effect=reply)))
+        ws = SimpleNamespace(send_json=send_json)
+        bridge = LiveBridge(provider, ws, CallSession("f" * 32, "1001", "", False))
+        await bridge.accept_tool(tool())
+        assert sent[0]["response"]["status"] == "accepted"
+        assert sent[0]["willContinue"] is True
+        worker = asyncio.create_task(bridge.run_tools())
+        try:
+            await asyncio.wait_for(started.wait(), 1)
+            await asyncio.wait_for(notified.wait(), 4)
+            update = sent[-1]
+            assert update["willContinue"] is True
+            assert update["scheduling"] == "WHEN_IDLE"
+            assert update["response"]["stage"] == "awaiting_result"
+            assert update["response"]["tools_started"] == 1
+            assert update["response"]["tools_failed"] == 1
+            assert "private" not in json.dumps(sent)
+            finish.set()
+            await asyncio.wait_for(bridge.queue.join(), 1)
+            assert sent[-1]["willContinue"] is False
+            assert sent[-1]["response"] == {"output": "結果です。"}
+            count = len(sent)
+            await asyncio.sleep(2.05)
+            assert len(sent) == count  # No progress can follow the terminal result.
+        finally:
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
 
     asyncio.run(scenario())
 

@@ -52,6 +52,7 @@ class Config:
     google_live_model: str = "gemini-3.8-live"
     google_live_voice: str = "Kore"
     live_silence_ms: int = 400
+    live_progress_interval_seconds: int = 8
     max_concurrent_calls: int = 1
 
     def __post_init__(self) -> None:
@@ -147,6 +148,7 @@ class Config:
             ("max_call_seconds", 60, 7200),
             ("agent_timeout_seconds", 10, 300),
             ("live_silence_ms", 100, 2000),
+            ("live_progress_interval_seconds", 2, 60),
             ("max_concurrent_calls", 1, 4),
         ):
             value = getattr(self, name)
