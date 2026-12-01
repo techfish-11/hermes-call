@@ -117,6 +117,7 @@ class AudioBuffer:
             self.incoming.clear()
             self.incoming_size = 0
             self.outgoing, self.position = b"", 0
+            self.effect_intro = self.effect_loop = b""
 
     async def play(self, pcm: bytes) -> None:
         if len(pcm) > BYTES_PER_SECOND * 180 or len(pcm) % 2:

@@ -183,6 +183,7 @@ def test_audio_and_interruptions_continue_while_hermes_is_running(config, monkey
             # Use binary JSON too: Google transports may return either frame type.
             await ws.send_bytes(json.dumps({"serverContent": {"interrupted": True}}).encode())
             await ws.send_json({"serverContent": audio_content(b"\x05\x00" * 480)})
+            await ws.send_json({"serverContent": {"turnComplete": True}})
             async for message in ws:
                 value = json.loads(message.data)
                 if "realtimeInput" in value:
@@ -198,7 +199,9 @@ def test_audio_and_interruptions_continue_while_hermes_is_running(config, monkey
         async with TestServer(app) as server, aiohttp.ClientSession() as http:
             endpoint = str(server.make_url("/live")).replace("http:", "ws:")
             monkeypatch.setattr("hermes_call.live.ENDPOINT", endpoint)
-            cfg = replace(config, voice_backend="google_live", google_api_key="g" * 39)
+            cfg = replace(
+                config, voice_backend="google_live", google_api_key="g" * 39, sound_effects=True
+            )
             voice = SimpleNamespace(reply=AsyncMock(side_effect=reply))
             live = GoogleLive(cfg, http, voice)
             task = asyncio.create_task(live.talk(call))
@@ -209,9 +212,11 @@ def test_audio_and_interruptions_continue_while_hermes_is_running(config, monkey
                 # Receive path remains live before Hermes returns.
                 await asyncio.wait_for(playback_received.wait(), 2)
                 assert call.audio.provide(640) == b"\x05\x00" * 320
+                assert any(call.audio.provide(640))
                 assert not result_received.is_set()
                 finish.set()
                 await asyncio.wait_for(result_received.wait(), 2)
+                assert call.audio.provide(640) == bytes(640)
             finally:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
@@ -250,7 +255,7 @@ def test_periodic_progress_precedes_result_is_private_and_stops_on_completion(co
             if response["response"].get("status") == "in_progress":
                 notified.set()
 
-        cfg = replace(config, live_progress_interval_seconds=2)
+        cfg = replace(config, live_progress_interval_seconds=2, sound_effects=True)
         provider = GoogleLive(cfg, None, SimpleNamespace(reply=AsyncMock(side_effect=reply)))
         ws = SimpleNamespace(send_json=send_json)
         bridge = LiveBridge(provider, ws, CallSession("f" * 32, "1001", "", False))
@@ -263,13 +268,14 @@ def test_periodic_progress_precedes_result_is_private_and_stops_on_completion(co
             await asyncio.wait_for(notified.wait(), 4)
             update = sent[-1]
             assert update["willContinue"] is True
-            assert update["scheduling"] == "WHEN_IDLE"
+            assert update["scheduling"] == "SILENT"
             assert update["response"]["stage"] == "awaiting_result"
             assert update["response"]["tools_started"] == 1
             assert update["response"]["tools_failed"] == 1
             assert "private" not in json.dumps(sent)
             finish.set()
             await asyncio.wait_for(bridge.queue.join(), 1)
+            assert bridge.audio.provide(640) == bytes(640)
             assert sent[-1]["willContinue"] is False
             assert sent[-1]["response"] == {"output": "結果です。"}
             count = len(sent)

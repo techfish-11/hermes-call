@@ -48,6 +48,22 @@ def earcon(stage: Stage, volume: float) -> bytes:
     return bytes(samples)
 
 
+@lru_cache(maxsize=32)
+def hold_music(volume: float) -> bytes:
+    """Locally render the opening phrase of Beethoven's Ode to Joy."""
+    samples = bytearray()
+    notes = (64, 64, 65, 67, 67, 65, 64, 62, 60, 60, 62, 64)
+    length = round(RATE * 0.32)
+    for note in notes:
+        frequency = 440 * 2 ** ((note - 69) / 12)
+        for index in range(length):
+            phase = math.tau * frequency * index / RATE
+            envelope = min(1, index / 160, (length - 1 - index) / 640)
+            tone = 0.78 * math.sin(phase) + 0.22 * math.sin(2 * phase)
+            samples.extend(struct.pack("<h", round(32767 * volume * 0.55 * envelope * tone)))
+    return bytes(samples)
+
+
 class StatusSounds:
     def __init__(self, audio: AudioBuffer, enabled: bool, volume: float):
         self.audio, self.enabled, self.volume = audio, enabled, volume
