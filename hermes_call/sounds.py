@@ -56,8 +56,11 @@ def hold_music(volume: float) -> bytes:
     if not RATE * 2 <= len(pcm) <= RATE * 2 * 24 or len(pcm) % 2:
         raise ValueError("invalid bundled hold music")
     scaled = bytearray(len(pcm))
+    # Music needs more gain than the short status tones to be audible on a call.
+    gain = volume * 5
     for index, (sample,) in enumerate(struct.iter_unpack("<h", pcm)):
-        struct.pack_into("<h", scaled, index * 2, round(sample * volume))
+        value = max(-32768, min(32767, round(sample * gain)))
+        struct.pack_into("<h", scaled, index * 2, value)
     return bytes(scaled)
 
 
